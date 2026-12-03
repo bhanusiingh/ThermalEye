@@ -292,13 +292,15 @@ async def get_active_events(
     Return a GeoJSON FeatureCollection of candidate_events whose
     `last_seen` falls within the lookback window.
 
+    Queries within NOW() - make_interval(days => $1); if empty, anchors the
+    lookback window to MAX(last_seen) so dashboards remain populated even when
+    no background ingestion has occurred within the last `days` calendar days.
+
     Each Feature contains centroid geometry, optional footprint,
     priority_score, priority_reasons, OSM proximity, Grad-CAM attribution URL,
     ML confidence, model architecture, and the required OSM/ML disclaimer strings.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-
-    query = """
+    base_select = """
         SELECT
             ce.id,
             ST_AsGeoJSON(ce.centroid)::text                  AS geojson,
@@ -324,19 +326,29 @@ async def get_active_events(
             ce.created_at,
             ce.updated_at
         FROM candidate_events ce
-        WHERE ce.last_seen >= $1
-        ORDER BY ce.priority_score DESC NULLS LAST, ce.last_seen DESC
     """
-    if limit is not None:
-        query_sql = query + " LIMIT $2"
-        params = (cutoff, limit)
-    else:
-        query_sql = query
-        params = (cutoff,)
+    order_clause = " ORDER BY ce.priority_score DESC NULLS LAST, ce.last_seen DESC"
+    limit_clause = " LIMIT $2" if limit is not None else ""
+    params: tuple[Any, ...] = (days, limit) if limit is not None else (days,)
+
+    recent_query = (
+        base_select
+        + " WHERE ce.last_seen >= NOW() - make_interval(days => $1)"
+        + order_clause
+        + limit_clause
+    )
+    fallback_query = (
+        base_select
+        + " WHERE ce.last_seen >= (SELECT MAX(last_seen) FROM candidate_events) - make_interval(days => $1)"
+        + order_clause
+        + limit_clause
+    )
 
     try:
         async with pool.acquire() as conn:
-            rows = await conn.fetch(query_sql, *params)
+            rows = await conn.fetch(recent_query, *params)
+            if not rows:
+                rows = await conn.fetch(fallback_query, *params)
     except Exception:
         logger.exception("Database query failed for active events.")
         raise HTTPException(

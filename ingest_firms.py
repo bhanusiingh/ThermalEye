@@ -79,10 +79,19 @@ if not FIRMS_MAP_KEY:
     sys.exit(1)
 
 def get_database_url() -> str:
-    url = os.environ.get(
-        "DATABASE_URL",
-        "postgresql://thermaleye:thermaleye_secret@localhost:5432/thermaleye",
-    )
+    """Resolve database URL from DATABASE_URL (normalizing postgres:// and preserving SSL params),
+
+    falling back to DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD when unset.
+    """
+    url = (os.getenv("DATABASE_URL") or "").strip()
+    if not url:
+        db_host = os.getenv("DB_HOST", "localhost")
+        db_port = os.getenv("DB_PORT", "5432")
+        db_name = os.getenv("DB_NAME", "thermaleye")
+        db_user = os.getenv("DB_USER", "thermaleye")
+        db_pass = os.getenv("DB_PASSWORD", "thermaleye_secret")
+        url = f"postgresql://{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}"
+
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql://", 1)
 
@@ -614,7 +623,7 @@ def run_ingestion() -> dict:
     logger.info("ThermalEye — FIRMS ingestion run starting")
     logger.info("=" * 60)
 
-    engine = create_engine(DATABASE_URL, echo=False)
+    engine = create_engine(get_database_url(), echo=False)
 
     # 1. Fetch
     raw_df = fetch_firms_csv()

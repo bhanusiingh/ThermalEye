@@ -34,8 +34,10 @@ class _FakeConn:
         self._fetch_iter = iter(fetch_results or [])
         self._fetchval_iter = iter(fetchval_results or [])
         self._raise_error = raise_error
+        self.queries = []
 
     async def fetchrow(self, query, *args):
+        self.queries.append((query, args))
         if self._raise_error is not None:
             raise self._raise_error
         try:
@@ -44,6 +46,7 @@ class _FakeConn:
             return None
 
     async def fetch(self, query, *args):
+        self.queries.append((query, args))
         if self._raise_error is not None:
             raise self._raise_error
         try:
@@ -52,6 +55,7 @@ class _FakeConn:
             return []
 
     async def fetchval(self, query, *args):
+        self.queries.append((query, args))
         if self._raise_error is not None:
             raise self._raise_error
         try:
@@ -921,6 +925,99 @@ class TestAnalyticsEndpoints(unittest.TestCase):
         finally:
             if orig_db_url is not None:
                 os.environ["DATABASE_URL"] = orig_db_url
+            for k in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"):
+                os.environ.pop(k, None)
+
+    def test_active_events_falls_back_to_latest_dataset_window(self):
+        """Verify /api/v1/events/active anchors lookback to MAX(last_seen) when NOW() window is empty."""
+        event_id = uuid4()
+        fallback_row = {
+            "id": event_id,
+            "geojson": json.dumps({"type": "Point", "coordinates": [78.9, 21.2]}),
+            "footprint_geojson": None,
+            "first_seen": datetime(2026, 11, 18, 8, 0, tzinfo=timezone.utc),
+            "last_seen": datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc),
+            "max_frp": 64.0,
+            "priority_score": 71.0,
+            "priority_reasons_raw": json.dumps({"FRP": 25.6}),
+            "nearest_osm_type": "power=plant",
+            "nearest_osm_name": "Satpura Thermal Station",
+            "nearest_osm_distance_km": 1.2,
+            "land_cover_class": "industrial_thermal",
+            "land_cover_confidence": 0.91,
+            "ml_model_arch": "efficientnet_b0",
+            "ml_disclaimer": "Model provides land-cover context only.",
+            "imagery_rgb_path": None,
+            "imagery_swir_path": None,
+            "gradcam_path": None,
+            "sentinel2_scene_id": None,
+            "imagery_fetched_at": None,
+            "detection_count": 3,
+            "created_at": datetime(2026, 11, 18, 8, 0, tzinfo=timezone.utc),
+            "updated_at": datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc),
+        }
+        conn = _FakeConn(fetch_results=[[], [fallback_row]])
+
+        with patch.object(main, "pool", _FakePool(conn)):
+            resp = self.client.get("/api/v1/events/active?days=7")
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(len(data["features"]), 1)
+        self.assertEqual(data["features"][0]["properties"]["id"], str(event_id))
+        self.assertEqual(len(conn.queries), 2)
+        self.assertIn("NOW() - make_interval(days => $1)", conn.queries[0][0])
+        self.assertEqual(conn.queries[0][1], (7,))
+        self.assertIn("(SELECT MAX(last_seen) FROM candidate_events) - make_interval(days => $1)", conn.queries[1][0])
+        self.assertEqual(conn.queries[1][1], (7,))
+
+    def test_pipeline_scripts_get_database_url_neon_and_fallback(self):
+        """Verify get_database_url() in all pipeline scripts normalizes Neon DSNs and falls back to DB_*."""
+        import cluster_events
+        import enrich_osm
+        import enrich_osm_and_score
+        import fetch_imagery
+        import ingest_firms
+        import run_pipeline
+
+        modules = [
+            ingest_firms,
+            cluster_events,
+            enrich_osm_and_score,
+            enrich_osm,
+            fetch_imagery,
+            run_pipeline,
+        ]
+        orig_db_url = os.environ.get("DATABASE_URL")
+        try:
+            neon_dsn = (
+                "postgres://neon_user:neon_pass@ep-cool-fog.ap-southeast-1.aws.neon.tech/neondb"
+                "?sslmode=require&channel_binding=require"
+            )
+            os.environ["DATABASE_URL"] = neon_dsn
+            for mod in modules:
+                resolved = mod.get_database_url()
+                self.assertTrue(
+                    resolved.startswith("postgresql://") or resolved.startswith("postgresql+"),
+                    f"{mod.__name__} returned unexpected scheme: {resolved}",
+                )
+                self.assertIn("sslmode=require", resolved)
+                self.assertIn("channel_binding=require", resolved)
+
+            os.environ.pop("DATABASE_URL", None)
+            os.environ["DB_HOST"] = "pg-docker"
+            os.environ["DB_PORT"] = "5432"
+            os.environ["DB_NAME"] = "te_db"
+            os.environ["DB_USER"] = "te_user"
+            os.environ["DB_PASSWORD"] = "te_pw"
+            for mod in modules:
+                resolved = mod.get_database_url()
+                self.assertIn("te_user:te_pw@pg-docker:5432/te_db", resolved)
+        finally:
+            if orig_db_url is not None:
+                os.environ["DATABASE_URL"] = orig_db_url
+            else:
+                os.environ.pop("DATABASE_URL", None)
             for k in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"):
                 os.environ.pop(k, None)
 
