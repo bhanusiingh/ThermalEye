@@ -238,6 +238,22 @@ def _feature_collection(features: list[dict]) -> dict:
     }
 
 
+def _normalize_imagery_path(raw_path: Optional[str]) -> Optional[str]:
+    """Convert Windows backslashes in stored paths to POSIX forward slashes for Linux/URLs."""
+    if not raw_path:
+        return None
+    return raw_path.replace("\\", "/")
+
+
+def _to_static_imagery_url(raw_path: Optional[str]) -> Optional[str]:
+    """Normalize an imagery or Grad-CAM path into a public /static/... URL."""
+    norm = _normalize_imagery_path(raw_path)
+    if not norm:
+        return None
+    clean = norm.lstrip("/")
+    return f"/{clean}" if clean.startswith("static/") else f"/static/imagery/{clean}"
+
+
 def _enrich_event_properties(props: dict) -> dict:
     """Guarantee required AI explainability fields, disclaimers, and imagery URLs."""
     if props.get("priority_reasons") is None:
@@ -249,18 +265,21 @@ def _enrich_event_properties(props: dict) -> dict:
     # Strict ML disclaimer — always present
     props["ml_disclaimer"] = props.get("ml_disclaimer") or ML_DISCLAIMER
 
-    # Derived public imagery URLs
-    rgb_path = props.get("imagery_rgb_path")
-    swir_path = props.get("imagery_swir_path")
-    gradcam_path = props.get("gradcam_path")
+    # Normalize paths for Linux/URL safety and derive public imagery URLs
+    rgb_path = _normalize_imagery_path(props.get("imagery_rgb_path"))
+    swir_path = _normalize_imagery_path(props.get("imagery_swir_path"))
+    gradcam_path = _normalize_imagery_path(props.get("gradcam_path"))
 
-    props["imagery_rgb_url"] = f"/{rgb_path.lstrip('/')}" if rgb_path else None
-    props["imagery_swir_url"] = f"/{swir_path.lstrip('/')}" if swir_path else None
-    if gradcam_path:
-        clean = gradcam_path.lstrip("/")
-        props["gradcam_url"] = f"/{clean}" if clean.startswith("static/") else f"/static/imagery/{clean}"
-    else:
-        props["gradcam_url"] = None
+    if "imagery_rgb_path" in props:
+        props["imagery_rgb_path"] = rgb_path
+    if "imagery_swir_path" in props:
+        props["imagery_swir_path"] = swir_path
+    if "gradcam_path" in props:
+        props["gradcam_path"] = gradcam_path
+
+    props["imagery_rgb_url"] = _to_static_imagery_url(rgb_path)
+    props["imagery_swir_url"] = _to_static_imagery_url(swir_path)
+    props["gradcam_url"] = _to_static_imagery_url(gradcam_path)
 
     if "land_cover_confidence" not in props:
         props["land_cover_confidence"] = None
@@ -528,8 +547,8 @@ async def get_recent_events():
                 "lon": float(row["lon"]) if row["lon"] is not None else None,
                 "peak_frp": peak_frp,
                 "evidence": evidence,
-                "imagery_rgb_path": row["imagery_rgb_path"],
-                "imagery_swir_path": row["imagery_swir_path"],
+                "imagery_rgb_path": _normalize_imagery_path(row["imagery_rgb_path"]),
+                "imagery_swir_path": _normalize_imagery_path(row["imagery_swir_path"]),
             }
         )
 

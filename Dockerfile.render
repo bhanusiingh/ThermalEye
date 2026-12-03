@@ -58,6 +58,20 @@ COPY artifacts/ ./artifacts/
 COPY data/ ./data/
 COPY static/ ./static/
 
+# Download & extract pre-generated Sentinel-2 RGB, SWIR, and Grad-CAM chips into /app/static/imagery
+RUN python -c "import os, sys, urllib.request, zipfile; \
+os.makedirs('/app/static/imagery', exist_ok=True); \
+url = 'https://github.com/bhanusiingh/ThermalEye/releases/download/v1.0.0-imagery/thermaleye_imagery_chips.zip'; \
+zip_path = '/tmp/chips.zip'; \
+urllib.request.urlretrieve(url, zip_path); \
+zf = zipfile.ZipFile(zip_path, 'r'); \
+zf.extractall('static/imagery/'); \
+zf.close(); \
+os.remove(zip_path); \
+imgs = [f for f in os.listdir('static/imagery') if f.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff'))]; \
+print(f'Extracted {len(imgs)} imagery chips into /app/static/imagery'); \
+sys.exit(0 if len(imgs) >= 10 else f'Expected at least 10 image files, found {len(imgs)}')"
+
 # Copy compiled frontend distribution bundle from Stage 1
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
